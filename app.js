@@ -75,7 +75,16 @@ function dbDelete(storeName, id) {
 // ==========================================
 const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
 let globalBGM = null;
-let bgmType = 'standard'; 
+let playingBgmKey = null;
+let previewSource = null;
+
+// Background music choices. Each has a normal track and its own urgent (overtime) track.
+// The keys must match entries in AUDIO_PATHS. To add another song, add it in both places.
+const MUSIC_THEMES = [
+  { id: 'classic', name: 'Classic', standard: 'standard', urgent: 'urgent' },
+  { id: 'adventure', name: 'Adventure', standard: 'adventureStandard', urgent: 'adventureUrgent' }
+];
+let currentMusic = 'classic';
 let activeSfxCount = 0;
 
 const bgmGainNode = audioCtx.createGain();
@@ -110,6 +119,8 @@ function updateAllMuteButtons() {
 const AUDIO_PATHS = {
   standard: 'assets/audio/bgm-standard.mp3',
   urgent: 'assets/audio/bgm-urgent.mp3',
+  adventureStandard: 'assets/audio/bgm-adventure.mp3',
+  adventureUrgent: 'assets/audio/bgm-adventure-urgent.mp3',
   complete: 'assets/audio/sfx-complete.mp3',
   warning: 'assets/audio/sfx-warning.mp3',
   victory: 'assets/audio/sfx-victory.mp3'
@@ -128,17 +139,25 @@ async function loadAudio() {
   }
 }
 
+// Buffer key for the chosen music; falls back to Classic if that file didn't load.
+function bgmKeyFor(themeId, type) {
+  const theme = MUSIC_THEMES.find(t => t.id === themeId) || MUSIC_THEMES[0];
+  return audioBuffers[theme[type]] ? theme[type] : MUSIC_THEMES[0][type];
+}
+
+// type is 'standard' or 'urgent'
 function playBGM(type) {
-  if (bgmType === type && globalBGM) return;
-  if (globalBGM) globalBGM.stop();
-  if (!audioBuffers[type]) return;
+  const key = bgmKeyFor(currentMusic, type);
+  if (playingBgmKey === key && globalBGM) return;
+  stopBGM();
+  if (!audioBuffers[key]) return;
   const source = audioCtx.createBufferSource();
-  source.buffer = audioBuffers[type];
+  source.buffer = audioBuffers[key];
   source.loop = true;
   source.connect(bgmGainNode);
   source.start(0);
   globalBGM = source;
-  bgmType = type;
+  playingBgmKey = key;
   
   bgmGainNode.gain.cancelScheduledValues(audioCtx.currentTime);
   bgmGainNode.gain.setValueAtTime(1.0, audioCtx.currentTime);
@@ -146,6 +165,23 @@ function playBGM(type) {
 
 function stopBGM() {
   if (globalBGM) { globalBGM.stop(); globalBGM = null; }
+}
+
+// Lets the kids hear a song while choosing it
+function previewMusic(themeId) {
+  stopPreview();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  const buffer = audioBuffers[bgmKeyFor(themeId, 'standard')];
+  if (!buffer) return;
+  previewSource = audioCtx.createBufferSource();
+  previewSource.buffer = buffer;
+  previewSource.loop = true;
+  previewSource.connect(musicMuteGain);
+  previewSource.start(0);
+}
+
+function stopPreview() {
+  if (previewSource) { previewSource.stop(); previewSource = null; }
 }
 
 function playSFX(type, panValue = 0) {
@@ -787,7 +823,7 @@ function handleRoutineClick(rId) {
   pendingRoutineId = rId;
   if (profiles.length === 1) {
     selectedKidsForRoutine = [profiles[0]];
-    startRoutineExecution();
+    openMusicPicker();
   } else {
     selectedKidsForRoutine = [];
     const list = document.getElementById('participant-list');
@@ -814,12 +850,68 @@ function handleRoutineClick(rId) {
 document.getElementById('btn-start-routine').onclick = () => {
   if (selectedKidsForRoutine.length > 0) {
     document.getElementById('modal-participant').classList.add('hidden');
-    startRoutineExecution();
+    openMusicPicker();
   }
 };
 document.querySelectorAll('.close-modal').forEach(btn => {
   btn.onclick = (e) => e.target.closest('.modal').classList.add('hidden');
 });
+
+// Each child picks a song. With two children, both picks must match before Start works.
+function openMusicPicker() {
+  const list = document.getElementById('music-list');
+  const hint = document.getElementById('music-hint');
+  const startBtn = document.getElementById('btn-music-start');
+  const isDual = selectedKidsForRoutine.length === 2;
+  const picks = selectedKidsForRoutine.map(() => null);
+  list.innerHTML = '';
+
+  const update = () => {
+    const agreed = picks.every(p => p && p === picks[0]);
+    startBtn.disabled = !agreed;
+    startBtn.style.opacity = agreed ? '1' : '0.5';
+    if (!isDual) hint.textContent = '';
+    else if (picks.some(p => !p)) hint.textContent = 'You both need to pick!';
+    else hint.textContent = agreed ? 'You agree!' : 'Pick the same song!';
+  };
+
+  selectedKidsForRoutine.forEach((kid, idx) => {
+    const row = document.createElement('div');
+    row.style.marginBottom = '12px';
+    if (isDual) {
+      const name = document.createElement('h3');
+      name.textContent = kid.name;
+      row.appendChild(name);
+    }
+    const buttons = MUSIC_THEMES.map(theme => {
+      const btn = document.createElement('button');
+      btn.className = 'kid-btn';
+      btn.textContent = theme.name;
+      btn.style.opacity = '0.5';
+      btn.onclick = () => {
+        picks[idx] = theme.id;
+        buttons.forEach(b => { b.style.opacity = b === btn ? '1' : '0.5'; });
+        previewMusic(theme.id);
+        update();
+      };
+      row.appendChild(btn);
+      return btn;
+    });
+    list.appendChild(row);
+  });
+
+  startBtn.onclick = () => {
+    stopPreview();
+    currentMusic = picks[0];
+    document.getElementById('modal-music').classList.add('hidden');
+    startRoutineExecution();
+  };
+
+  update();
+  document.getElementById('modal-music').classList.remove('hidden');
+}
+
+document.querySelector('#modal-music .close-modal').addEventListener('click', stopPreview);
 
 window.customConfirm = (msg, onYes) => {
   const modal = document.getElementById('modal-confirm');
@@ -2409,7 +2501,8 @@ async function saveSessionState() {
     currentTask: i.currentTask,
     elapsed: i.elapsed,
     panSide: i.panSide,
-    isPaused: i.isPaused
+    isPaused: i.isPaused,
+    music: currentMusic
   }));
   await dbPut('state', { id: 'current', instances: stateData });
 }
@@ -2425,6 +2518,7 @@ document.getElementById('btn-resume-session').onclick = () => {
   const container = document.getElementById('routine-container');
   container.innerHTML = '';
   activeInstances = [];
+  currentMusic = window.recoveredState[0].music || 'classic';
   
   window.recoveredState.forEach(st => {
     const instance = new RoutineInstance(st.profile, st.routine, st.panSide);
